@@ -1,0 +1,16 @@
+# Tool configuration: pytest and ruff only.
+# This project is not distributed as a package; dependencies are in requirements.txt.
+# Python 3.10-3.12, see requirements.txt.
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+norecursedirs = ["archive", ".git", ".venv"]
+pythonpath = ["."]
+
+[tool.ruff]
+line-length = 110
+target-version = "py310"
+exclude = ["archive", "web/demo", ".venv", "experiments/runs"]
+
+[tool.ruff.lint]
+select = ["E9", "F", "W6"]

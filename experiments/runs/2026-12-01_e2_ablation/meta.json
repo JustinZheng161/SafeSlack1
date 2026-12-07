@@ -1,0 +1,53 @@
+{
+  "group": "e2_ablation",
+  "python": "3.10.22",
+  "ortools": "9.15.6755",
+  "tl_per_phase": 3,
+  "num_workers": 1,
+  "random_seed": 0,
+  "seeds": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9
+  ],
+  "scenarios": [
+    "S1",
+    "S2",
+    "S3",
+    "S4",
+    "S5",
+    "S6",
+    "S7",
+    "S8",
+    "S9",
+    "S10"
+  ],
+  "excluded_from_summary": [
+    "S8",
+    "S9"
+  ],
+  "held_out_perturb": [
+    5,
+    10,
+    20,
+    30
+  ],
+  "tau": 30,
+  "variants": {
+    "A_full": "A_full",
+    "B_gap_only": "B_gap_only",
+    "C_delta_only": "C_delta_only",
+    "D_no_robust": "D_no_robust",
+    "E_stage_S1": "E_stage_S1",
+    "F_stage_S1S2": "F_stage_S1S2",
+    "G_deadline": "G_deadline"
+  },
+  "note": "每个变体只改一个维度：gap/delta/阶段数/缓冲口径"
+}
