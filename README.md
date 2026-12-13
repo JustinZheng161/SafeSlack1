@@ -1,89 +1,67 @@
 # SafeSlack
 
-Effective-slack optimization for time-sensitive food-relief dispatch, with a
-constraint-preserving CP-SAT formulation, frozen-plan perturbation replay, and
-paired objective-isolation experiments.
+Effective-slack optimization for time-sensitive food-relief dispatch. This is the code and
+published numerical archive for *Effective Slack Optimization for Robust Time-Sensitive
+Food-Relief Dispatch*. It is not the interactive demonstration or an operational dispatch service.
 
-This is the reproduction package for the manuscript *Effective Slack
-Optimization for Robust Time-Sensitive Food-Relief Dispatch*. It contains the
-core solver, the experiment entry point, the figure/data generators, and the
-archival result tables used by the manuscript tables.
-
-## 1. Scope
-
-Included:
-
-- `safeslack/` - data model, hard constraints, lexicographic CP-SAT solver,
-  effective-slack metrics, scenario builders, significance tests, and
-  preregistration helpers.
-- `scripts/run_experiments.py` - unified experiment entry point.
-- `tools/` - data-integrity checks and the threshold/perturbation sweeps.
-- `figures/scripts/` - generators for the five manuscript figures.
-- `experiments/runs/` - the archival results cited in the manuscript.
-- `references.bib` - bibliography.
-
-The interactive web demo, AI-based natural-language extraction, and multi-stop
-extensions are intentionally omitted; they are not required to reproduce any
-reported table or figure.
-
-## 2. Requirements
-
-Python 3.10-3.12 is required. OR-Tools does not provide wheels for 3.13.
+## Start with the public archive
 
 ```bash
-pip install -r requirements.txt
-```
-
-Core dependencies: `ortools>=9.15`, `pandas>=2.0`, `streamlit>=1.36`,
-`plotly>=5.20`. Only `ortools` and the standard library are needed for the
-solver and the experiment scripts.
-
-## 3. Reproducing the manuscript tables
-
-From the repository root:
-
-```bash
-python scripts/run_experiments.py list
 python tools/check_data.py
 ```
 
-The five cited archives are:
+This read-only standard-library command checks five published cohorts (4,000 main rows) and the
+600 matching E7 supplemental replay keys. It validates row keys, quantities, available verifier
+counters, retention ranges and coverage. It reports which archive does **not** contain a verifier
+counter; absence is not equivalent to a recorded zero. It preserves all archival files.
 
-| Manuscript table | Archive |
+| Archive | Contents |
 |---|---|
-| Table 2 (objective isolation, E7) | `experiments/runs/2026-12-02_e7_baseline30/` |
-| Table 4 (Hong Kong road network, E4) | `experiments/runs/2026-12-01_e4_realroad/` |
-| Table 5 (component ablation, E2) | `experiments/runs/2026-12-01_e2_ablation/` |
-| Table 6 (threshold sweep) | `experiments/runs/2026-12-04_delta_sweep/` |
-| Table 8 (tight boundaries, E8) | `experiments/runs/2026-12-01_e8_binding/` |
+| `experiments/runs/2026-12-01_e1_window/` | E1 window sensitivity |
+| `experiments/runs/2026-12-01_e2_ablation/` | E2 component ablation |
+| `experiments/runs/2026-12-01_e8_binding/` | E8 tight boundaries |
+| `experiments/runs/2026-12-02_e7_baseline30/` | E7 objective isolation and separately archived perturbation replays |
+| `experiments/runs/2026-12-04_delta_sweep/` | Delta sensitivity; no archived verifier column |
 
-Table 1 (perturbation magnitudes) comes from
-`experiments/runs/2026-12-02_e7_baseline30/frozen_multi_tau0.csv`, and Table 7
-(Holm family) is computed from the E7 `results.csv` by
-`safeslack/significance.py`.
+The Hong Kong road-network E4/E9 inputs, the E4 result archive and the web demo are not distributed
+here. The figure scripts are retained as provenance, but some require optional plotting software,
+assets or directories outside this release; the commands below do not reproduce the figure build.
 
-Each archive contains `results.csv` and, where applicable, `meta.json`.
-Columns follow the unified schema: `scenario`, `seed`, `algo`, `param`,
-`delivered`, `min_slack_eff`, `frozen_15`, `violations`, `status`, `seconds`.
+## Run the synthetic solver
 
-## 4. Conventions
+`requirements.txt` pins the OR-Tools version recorded by the public experiments. With Python 3.12:
 
-- **Frozen retention** uses `tau = 0`: the delay is active from the start of
-  the replay and propagates through each vehicle sequence.
-- **Re-optimization** uses a separate rolling-horizon convention with
-  `tau = 30`. The two estimands are not interchangeable.
-- The validation gate reports entries with `status = "no feasible solution"`
-  for S8 (no feasible receiver) and S9 (unconfirmed-source stress); these
-  scenarios are excluded from throughput comparisons.
+```bash
+python -m pip install -r requirements.txt
+python scripts/run_experiments.py list
+python scripts/run_experiments.py sum experiments/runs/2026-12-02_e7_baseline30/results.csv
+python -m safeslack.significance
+python scripts/run_experiments.py e7 --seeds 1 --tl 1 --workers 2 --out-dir ./my-e7-run
+python -m unittest discover -s tests -v
+```
 
-## 5. Solution status
+Choose a new directory for a different run configuration. An identical command resumes the same
+cohort only if its code, configuration, task set, solver/runtime version and worker count agree
+with `meta.json`. A running process locks its output directory against a second writer. If a hard
+interruption leaves a `.running` directory behind, start a new output directory; do not select an
+archived run as a target.
 
-All runs use a three-second-per-stage CP-SAT limit with one worker and random
-seed zero. A run counts as proven optimal only when every stage closes.
-Per-stage solver status strings are retained in the experiment logs. Values
-from a feasible incumbent are lower bounds on the attainable slack, not
-certified optima.
+The included e7 smoke command limits each solver stage to one second and runs a single seed, so
+its feasible incumbent need not reproduce the archive's 30-seed, three-second runs. CPU timing and
+solver versions can affect incumbents; a reported feasible solution is not a proven optimum.
 
-## 6. License
+## Timing and acceptance conventions
+
+- **Frozen retention** in a new run uses `tau = 0`: the disruption applies from the start of the
+  replay and propagates through each vehicle sequence. Re-optimization separately uses `tau = 30`.
+- The published E7 `frozen_multi_tau0.csv` and `frozen15_tau30.csv` are separate replay snapshots.
+  They cover the same 600 case keys but have two different +15 at-`tau=0` values; seven delivered
+  totals in the latter differ from the main E7 results. Use the named input for each calculation
+  rather than treating these files as identical plans.
+- S8 has no compatible receiver and records zero delivered quantity. In S9, unconfirmed
+  donations are excluded, but confirmed donations may still be dispatched. Both stress
+  scenarios are excluded only from the reported throughput cohort, not from the archive audit.
+
+## License
 
 MIT. See `LICENSE`.

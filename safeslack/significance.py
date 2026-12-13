@@ -131,7 +131,8 @@ def wilcoxon(diffs):
     deviation = w_plus - mu
     corrected = max(0.0, abs(deviation) - 0.5)
     z = (1 if deviation >= 0 else -1) * corrected / sigma
-    p = min(1.0, 2 * (1 - _norm_cdf(abs(z))))
+    # Evaluate the two-sided normal tail directly; 1-CDF rounds tiny tails to zero.
+    p = math.erfc(abs(z) / math.sqrt(2))
     return z, p
 
 
@@ -144,11 +145,6 @@ def _tie_counts(order):
         counts.append(j - i + 1)
         i = j + 1
     return counts
-
-
-def _norm_cdf(x):
-    #
-    return 0.5 * math.erfc(-x / math.sqrt(2))
 
 
 def report_metric(d, units, metric, unit_label, pairs, extra_note=""):
@@ -165,8 +161,11 @@ def report_metric(d, units, metric, unit_label, pairs, extra_note=""):
     if not any(r["diffs"] for r in results):
         return False
 
-    valid_indices = [i for i, row in enumerate(results) if row["p"] is not None]
-    adjusted = holm_adjust([results[i]["p"] for i in valid_indices])
+    valid_indices = [i for i, row in enumerate(results) if row["diffs"]]
+    # An all-tied pair has no signed-rank statistic. Count it as non-rejecting
+    # when adjusting the paired family, while reporting no p-value for it.
+    adjusted = holm_adjust([results[i]["p"] if results[i]["p"] is not None else 1.0
+                            for i in valid_indices])
     for i, p_adj in zip(valid_indices, adjusted):
         results[i]["p_holm"] = p_adj
 
@@ -184,6 +183,10 @@ def report_metric(d, units, metric, unit_label, pairs, extra_note=""):
         tie = sum(1 for x in diffs if x == 0)
         loss = sum(1 for x in diffs if x < 0)
         p_value = row["p"]
+        if p_value is None:
+            print(f"{row['label']:30} {mean:8.1f} [{lo:7.1f},{hi:7.1f}] "
+                  f"{win:5d}/{tie:3d}/{loss:4d} {'n/a':>10} {'n/a':>10} (all tied)")
+            continue
         p_holm = row["p_holm"]
         sig = " ***" if p_holm < 0.001 else (" **" if p_holm < 0.01
                                               else (" *" if p_holm < 0.05 else ""))

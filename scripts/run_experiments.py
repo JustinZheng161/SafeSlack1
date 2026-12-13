@@ -23,12 +23,15 @@ from __future__ import annotations
 
 import argparse
 import csv
+from contextlib import contextmanager
 import datetime as _dt
 import json
+import hashlib
 import math
 import multiprocessing as mp
 import os
 import platform
+from pathlib import Path
 import random
 import sys
 import time
@@ -42,8 +45,7 @@ if ROOT not in sys.path:
 try:
     import ortools
 except ModuleNotFoundError:            # 3.13  ortools ，
-    sys.exit(" ortools： Python 3.10–3.12。\n"
-             " docs/troubleshooting/README.md minute 1 。")
+    sys.exit("OR-Tools is required for experiments. Install the dependencies in requirements.txt.")
 
 from safeslack import (SCENARIOS, build, chain_slack_metrics, edf,
                        frozen_retained, metrics, nearest, priority_breakdown,
@@ -390,10 +392,54 @@ def run_config(group, seeds, tl):
     }
 
 
-def write_meta(out_dir, group, seeds, tl, workers, rows):
+def source_digest():
+    """Identify the local code snapshot without requiring Git in a packaged checkout."""
+    root = Path(ROOT)
+    files = [Path(__file__), *sorted((root / "safeslack").glob("*.py"))]
+    digest = hashlib.sha256()
+    for path in files:
+        digest.update(path.relative_to(root).as_posix().encode("utf-8") + b"\0")
+        normalized = path.read_bytes().replace(b"\r\n", b"\n")
+        digest.update(hashlib.sha256(normalized).digest())
+    return digest.hexdigest()
+
+
+@contextmanager
+def output_lock(out_dir):
+    """Exclude simultaneous writers to one experiment directory."""
+    Path(out_dir).mkdir(parents=True, exist_ok=True)
+    lock = Path(out_dir) / ".running"
+    try:
+        lock.mkdir()
+    except FileExistsError as exc:
+        raise ValueError("output directory is already locked; use a new --out-dir") from exc
+    try:
+        yield
+    finally:
+        lock.rmdir()
+
+
+def write_meta(out_dir, group, seeds, tl, workers, tasks):
     from safeslack.prereg import check as prereg_check
 
     config = run_config(group, seeds, tl)
+    contract = {
+        "configuration": config,
+        "source_sha256": source_digest(),
+        "python": platform.python_version(),
+        "ortools": ortools.__version__,
+        "processes": workers,
+        "task_count": len(tasks),
+        "tasks_sha256": hashlib.sha256(json.dumps(tasks, separators=(",", ":")).encode()).hexdigest(),
+    }
+    target = Path(out_dir) / "meta.json"
+    if target.exists():
+        previous = json.loads(target.read_text(encoding="utf8"))
+        if previous.get("run_contract") != contract:
+            raise ValueError("saved run configuration differs or predates this version; use a new --out-dir")
+        return
+    if (Path(out_dir) / "results.csv").exists():
+        raise ValueError("results.csv has no trusted metadata; use a new --out-dir")
     meta = dict(
         group=group, date=_dt.date.today().isoformat(),
         python=platform.python_version(), ortools=ortools.__version__,
@@ -401,9 +447,9 @@ def write_meta(out_dir, group, seeds, tl, workers, rows):
         processes=workers, seeds=list(range(seeds)),
         scenarios=SCENARIOS, excluded_from_summary=sorted(EXCLUDED),
         held_out_perturb=HELD_OUT, tau=TAU,
-        frozen_semantics="replay: delay propagation; tasks departed before tau are unaffected",
+        frozen_semantics="frozen plan: replay from tau=0, without re-optimization",
         reopt_semantics="rolling horizon: freeze before tau, re-solve the rest under +15 disruption",
-        rows=rows, schema=1,
+        rows=len(tasks), schema=2, run_contract=contract,
         config=config,
         #
         prereg=prereg_check(group, config),
@@ -430,20 +476,29 @@ def write_meta(out_dir, group, seeds, tl, workers, rows):
         meta["variants"] = {k: str(v) for k, v in E10_VARIANTS.items()}
         meta["note"] = ("priority_mix=True: one urgent batch in five, one bulk in three;"
                         "comparison S3  vs ，")
-    os.makedirs(out_dir, exist_ok=True)
-    with open(os.path.join(out_dir, "meta.json"), "w", encoding="utf8") as f:
+    with target.open("x", encoding="utf8") as f:
         json.dump(meta, f, ensure_ascii=False, indent=2)
+        f.write("\n")
 
 
 def run_group(out_dir, group, tasks, workers):
     os.makedirs(out_dir, exist_ok=True)
     out_csv = os.path.join(out_dir, "results.csv")
     done = set()
+    expected = {task_key(task) for task in tasks}
     if os.path.exists(out_csv):
-        with open(out_csv, encoding="utf8") as f:
-            done = {(r["scenario"], str(r["seed"]), r["algo"], r.get("param", ""))
-                    for r in csv.DictReader(f)}
-    todo = [t for t in tasks if (t[1], str(t[2]), t[3], t[4]) not in done]
+        with open(out_csv, encoding="utf8", newline="") as f:
+            reader = csv.DictReader(f, strict=True)
+            if reader.fieldnames != FIELDS:
+                raise ValueError("existing results.csv has a different schema; use a new --out-dir")
+            for row in reader:
+                if None in row or None in row.values():
+                    raise ValueError("existing results.csv has an incomplete or malformed row")
+                key = (row["scenario"], row["seed"], row["algo"], row["param"])
+                if row["group"] != group or key not in expected or key in done:
+                    raise ValueError("existing results.csv contains foreign or duplicate task rows")
+                done.add(key)
+    todo = [task for task in tasks if task_key(task) not in done]
     print(f"[{group}]  {len(tasks)}， {len(tasks) - len(todo)}，"
           f"pending this run: {len(todo)}，{workers} processes", flush=True)
     if not todo:
@@ -458,7 +513,7 @@ def run_group(out_dir, group, tasks, workers):
         with mp.Pool(workers) as pool:
             for row in pool.imap_unordered(worker, todo, chunksize=1):
                 if row is None:
-                    continue
+                    raise RuntimeError("a planned task did not produce a result")
                 w.writerow(row)
                 f.flush()
                 n += 1
@@ -481,10 +536,9 @@ def _mean(R, k):
 
 def summarize(csv_path, by_param=False):
     if not os.path.exists(csv_path):
-        print(f" {csv_path}")
-        return
-    rows = [r for r in csv.DictReader(open(csv_path, encoding="utf8"))
-            if r["scenario"] not in EXCLUDED]
+        raise ValueError(f"results CSV does not exist: {csv_path}")
+    with open(csv_path, encoding="utf8", newline="") as stream:
+        rows = [r for r in csv.DictReader(stream) if r["scenario"] not in EXCLUDED]
     if not rows:
         print("")
         return
@@ -540,10 +594,10 @@ GROUP_NOTES = {
     "e1": "time-window tightness x0.7/1.0/1.3",
     "e2": "ablation: gap/delta/stages/slack convention",
     "e3": "fleet size 3/6/9 vehicles",
-    "e4": "10 real Hong Kong road-network instances",
+    "e4": "Hong Kong road-network instances (not included in this release)",
     "e7": "third baseline: DistanceMin",
     "e8": "tight boundaries making slack_eff binding",
-    "e9": "real network + tight boundaries",
+    "e9": "real network + tight boundaries (not included in this release)",
     "e10": "priority-weight ablation (urgent 3x vs equal weights)",
     "e11": "A-E ablation: quantity / task slack / chain slack / CVaR / full model",
     "e12": "stress test with random base/donor/receiver locations x 3 scales x 4 algorithms",
@@ -574,13 +628,22 @@ def main(argv=None):
         return 0
 
     if args.group == "sum":
-        summarize(args.target or os.path.join(RUNS, "2026-12-01_main30", "results.csv"),
-                  by_param=args.by_param)
+        if not args.target:
+            ap.error("sum requires the path to a results.csv file")
+        try:
+            summarize(args.target, by_param=args.by_param)
+        except (OSError, ValueError, KeyError, csv.Error) as exc:
+            ap.error(str(exc))
         return 0
 
     seeds, tl = GROUP_DEFAULTS[args.group]
     seeds = args.seeds if args.seeds is not None else seeds
     tl = args.tl if args.tl is not None else tl
+
+    if seeds < 1 or tl < 1 or (args.workers is not None and args.workers < 1):
+        ap.error("--seeds, --tl, and --workers must be positive integers")
+    if args.group in ("e4", "e9") and not args.plan:
+        ap.error("the Hong Kong road-network module and input data are not included in this release")
 
     if args.plan:
         from safeslack.prereg import config_hash, path_for
@@ -606,8 +669,12 @@ def main(argv=None):
         out_dir = os.path.join(RUNS, name)
 
     tasks = make_tasks(args.group, seeds, tl)
-    write_meta(out_dir, args.group, seeds, tl, workers, len(tasks))
-    out_csv = run_group(out_dir, args.group, tasks, workers)
+    try:
+        with output_lock(out_dir):
+            write_meta(out_dir, args.group, seeds, tl, workers, tasks)
+            out_csv = run_group(out_dir, args.group, tasks, workers)
+    except (ValueError, OSError, RuntimeError, csv.Error) as exc:
+        ap.error(str(exc))
     print()
     summarize(out_csv, by_param=args.group in ("e1", "e3", "e8", "e2", "e10", "e11", "e12"))
     return 0
